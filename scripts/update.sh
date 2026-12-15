@@ -24,6 +24,9 @@ copy_code() {
 	log "backing up old code to $OLD_SRC .."
 	mv src/ "$OLD_SRC"
 
+	cp ../ddnet/scripts/fix_style.py scripts
+	cp ../ddnet/ruff.toml .
+
 	mkdir -p src/ddnet_base
 	cp -r ../ddnet/src/base src/ddnet_base
 
