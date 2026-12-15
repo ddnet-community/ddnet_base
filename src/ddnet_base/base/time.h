@@ -77,7 +77,11 @@ namespace ddnet_base
 	 *
 	 * @return The frequency of the high resolution timer.
 	 */
-	int64_t time_freq();
+	constexpr int64_t time_freq()
+	{
+		using namespace std::chrono_literals;
+		return std::chrono::nanoseconds(1s).count();
+	}
 
 	/**
 	 * Retrieves the current time as a UNIX timestamp.
@@ -224,6 +228,20 @@ namespace ddnet_base
 	 * @return Number of milliseconds.
 	 */
 	int64_t time_milliseconds_from_seconds(float seconds);
+
+	/**
+	 * Returns the number of even centiseconds from a time float.
+	 *
+	 * It takes care of rounding, and rounds to the nearest time in ticks.
+	 * Size the server runs at 50Hz, each tick is 0.02 seconds, so the centisecond time must be even
+	 *
+	 * @ingroup Timestamp
+	 *
+	 * @param seconds Time in seconds.
+	 *
+	 * @return Number of centiseconds.
+	 */
+	int64_t time_even_centiseconds_from_seconds(float seconds);
 
 	/**
 	 * Formats a time string.

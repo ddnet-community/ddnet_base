@@ -46,12 +46,6 @@ namespace ddnet_base
 		return last;
 	}
 
-	int64_t time_freq()
-	{
-		using namespace std::chrono_literals;
-		return std::chrono::nanoseconds(1s).count();
-	}
-
 	int64_t time_timestamp()
 	{
 		return time(nullptr);
@@ -65,10 +59,10 @@ namespace ddnet_base
 		tm *time = localtime(time_data);
 #else
 		// Thread-local buffer for the result of localtime_r
-		thread_local tm time_info_buf;
+		thread_local tm time_info_buf; // NOLINT(misc-use-internal-linkage) // TODO: remove NOLINT when updating clang-tidy version
 		tm *time = localtime_r(time_data, &time_info_buf);
 #endif
-		dbg_assert(time != nullptr, "Failed to get local time for time data %" PRId64, (int64_t)time_data);
+		dbg_assert(time != nullptr, "Failed to get local time for time data %" PRId64, (int64_t)*time_data);
 		return *time;
 	}
 
@@ -102,8 +96,8 @@ namespace ddnet_base
 		// (now-1d ≤ easter ≤ now+2d) <=> (easter-2d ≤ now ≤ easter+1d) <=> (Good Friday ≤ now ≤ Easter Monday)
 		for(int day_offset = -1; day_offset <= 2; day_offset++)
 		{
-			time_data = time_data + day_offset * 60 * 60 * 24;
-			const tm offset_time_info = time_localtime_threadlocal(&time_data);
+			time_t offset_time_data = time_data + day_offset * 60 * 60 * 24;
+			const tm offset_time_info = time_localtime_threadlocal(&offset_time_data);
 			if(offset_time_info.tm_mon == month - 1 && offset_time_info.tm_mday == day)
 				return true;
 		}
@@ -182,6 +176,7 @@ namespace ddnet_base
 	bool timestamp_from_str(const char *string, const char *format, time_t *timestamp)
 	{
 		std::tm tm{};
+		tm.tm_isdst = -1; // determine DST from parsed date
 		std::istringstream ss(string);
 		ss >> std::get_time(&tm, format);
 		if(ss.fail() || !ss.eof())
@@ -201,6 +196,11 @@ namespace ddnet_base
 	int64_t time_milliseconds_from_seconds(float seconds)
 	{
 		return static_cast<int64_t>(std::round(static_cast<double>(seconds) * 1000.0));
+	}
+
+	int64_t time_even_centiseconds_from_seconds(float seconds)
+	{
+		return static_cast<int64_t>(std::round(static_cast<double>(seconds) * 50.0)) * 2;
 	}
 
 	int str_time(int64_t centisecs, ETimeFormat format, char *buffer, int buffer_size)
@@ -249,7 +249,6 @@ namespace ddnet_base
 
 	int str_time_float(float secs, ETimeFormat format, char *buffer, int buffer_size)
 	{
-		int64_t millis = time_milliseconds_from_seconds(secs);
-		return str_time(millis / 10, format, buffer, buffer_size);
+		return str_time(time_even_centiseconds_from_seconds(secs), format, buffer, buffer_size);
 	}
 } // end namespace

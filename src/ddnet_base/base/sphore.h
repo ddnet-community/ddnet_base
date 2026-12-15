@@ -21,7 +21,7 @@ namespace ddnet_base
 	 * @ingroup Semaphore
 	 */
 	typedef void *SEMAPHORE;
-#elif defined(CONF_PLATFORM_MACOS)
+#elif defined(CONF_PLATFORM_MACOS) || defined(CONF_PLATFORM_IOS)
 } // end namespace
 #include <semaphore.h>
 namespace ddnet_base

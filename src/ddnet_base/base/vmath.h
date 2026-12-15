@@ -5,6 +5,7 @@
 
 #include <ddnet_base/base/math.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 namespace ddnet_base
@@ -99,6 +100,12 @@ namespace ddnet_base
 	}
 
 	template<Numeric T>
+	inline T distance_squared(const vector2_base<T> a, const vector2_base<T> &b)
+	{
+		return length_squared(a - b);
+	}
+
+	template<Numeric T>
 	constexpr T dot(const vector2_base<T> a, const vector2_base<T> &b)
 	{
 		return a.x * b.x + a.y * b.y;
@@ -178,7 +185,9 @@ namespace ddnet_base
 			return true;
 		}
 		else
+		{
 			return false;
+		}
 	}
 
 	constexpr int intersect_line_circle(const vec2 LineStart, const vec2 LineEnd, const vec2 CircleCenter, float Radius, vec2 aIntersections[2])

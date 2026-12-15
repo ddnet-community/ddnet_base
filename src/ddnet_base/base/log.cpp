@@ -26,9 +26,9 @@
 namespace ddnet_base
 {
 
-	std::atomic<ILogger *> global_logger = nullptr;
-	thread_local ILogger *scope_logger = nullptr;
-	thread_local bool in_logger = false;
+	static std::atomic<ILogger *> global_logger = nullptr;
+	thread_local ILogger *scope_logger = nullptr; // NOLINT(misc-use-internal-linkage) // TODO: remove NOLINT when updating clang-tidy version
+	thread_local bool in_logger = false; // NOLINT(misc-use-internal-linkage) // TODO: remove NOLINT when updating clang-tidy version
 
 	void log_set_global_logger(ILogger *logger)
 	{
@@ -177,8 +177,7 @@ namespace ddnet_base
 #else
 	std::unique_ptr<ILogger> log_logger_android()
 	{
-		dbg_assert(0, "Android logger on non-Android");
-		return nullptr;
+		dbg_assert_failed("Android logger on non-Android");
 	}
 #endif
 
@@ -489,8 +488,7 @@ namespace ddnet_base
 #else
 	std::unique_ptr<ILogger> log_logger_windows_debugger()
 	{
-		dbg_assert(0, "Windows Debug logger on non-Windows");
-		return nullptr;
+		dbg_assert_failed("Windows Debug logger on non-Windows");
 	}
 #endif
 

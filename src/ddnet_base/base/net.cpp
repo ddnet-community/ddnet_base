@@ -11,10 +11,15 @@
 
 #include <chrono>
 #include <iterator> // std::size
+#include <limits>
 #include <string_view>
 
 #if defined(CONF_WEBSOCKETS)
 #include <engine/shared/websockets.h>
+#endif
+
+#if defined(CONF_PLATFORM_EMSCRIPTEN)
+#include <emscripten.h>
 #endif
 
 #if defined(CONF_FAMILY_UNIX)
@@ -45,8 +50,11 @@ namespace ddnet_base
 
 	static NETSTATS network_stats = {0};
 
-#define VLEN 128
-#define PACKETSIZE 1400
+#ifdef CONF_PLATFORM_LINUX
+	static constexpr size_t VLEN = 128;
+#endif
+	static constexpr size_t PACKETSIZE = 1400;
+
 	typedef struct
 	{
 #ifdef CONF_PLATFORM_LINUX
@@ -61,7 +69,10 @@ namespace ddnet_base
 #endif
 	} NETSOCKET_BUFFER;
 
-	void net_buffer_init(NETSOCKET_BUFFER *buffer)
+	static constexpr const unsigned char LOOPBACKADDR_IPV4[16] = {127, 0, 0, 1};
+	static constexpr const unsigned char LOOPBACKADDR_IPV6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+
+	static void net_buffer_init(NETSOCKET_BUFFER *buffer)
 	{
 #if defined(CONF_PLATFORM_LINUX)
 		buffer->pos = 0;
@@ -69,7 +80,7 @@ namespace ddnet_base
 		mem_zero(buffer->msgs, sizeof(buffer->msgs));
 		mem_zero(buffer->iovecs, sizeof(buffer->iovecs));
 		mem_zero(buffer->sockaddrs, sizeof(buffer->sockaddrs));
-		for(int i = 0; i < VLEN; ++i)
+		for(size_t i = 0; i < VLEN; ++i)
 		{
 			buffer->iovecs[i].iov_base = buffer->bufs[i];
 			buffer->iovecs[i].iov_len = PACKETSIZE;
@@ -81,17 +92,18 @@ namespace ddnet_base
 #endif
 	}
 
-	void net_buffer_reinit(NETSOCKET_BUFFER *buffer)
-	{
 #if defined(CONF_PLATFORM_LINUX)
-		for(int i = 0; i < VLEN; i++)
+	static void net_buffer_reinit(NETSOCKET_BUFFER *buffer)
+	{
+		for(size_t i = 0; i < VLEN; i++)
 		{
 			buffer->msgs[i].msg_hdr.msg_namelen = sizeof(buffer->sockaddrs[i]);
 		}
-#endif
 	}
+#endif
 
-	void net_buffer_simple(NETSOCKET_BUFFER *buffer, char **buf, int *size)
+#if defined(CONF_WEBSOCKETS)
+	static void net_buffer_simple(NETSOCKET_BUFFER *buffer, char **buf, int *size)
 	{
 #if defined(CONF_PLATFORM_LINUX)
 		*buf = buffer->bufs[0];
@@ -101,6 +113,7 @@ namespace ddnet_base
 		*size = sizeof(buffer->buf);
 #endif
 	}
+#endif
 
 	struct NETSOCKET_INTERNAL
 	{
@@ -109,10 +122,11 @@ namespace ddnet_base
 		int ipv6sock;
 		int web_ipv4sock;
 		int web_ipv6sock;
+		bool broken;
 
 		NETSOCKET_BUFFER buffer;
 	};
-	static NETSOCKET_INTERNAL invalid_socket = {NETTYPE_INVALID, -1, -1, -1, -1};
+	static NETSOCKET_INTERNAL invalid_socket = {NETTYPE_INVALID, -1, -1, -1, -1, false};
 
 	const NETADDR NETADDR_ZEROED = {NETTYPE_INVALID, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0};
 
@@ -199,7 +213,7 @@ namespace ddnet_base
 		return mem_comp(a->ip, b->ip, sizeof(a->ip));
 	}
 
-	void net_addr_str_v6(const unsigned short ip[8], int port, char *buffer, int buffer_size)
+	static void net_addr_str_v6(const unsigned short ip[8], int port, char *buffer, int buffer_size)
 	{
 		int longest_seq_len = 0;
 		int longest_seq_start = -1;
@@ -295,28 +309,28 @@ namespace ddnet_base
 		}
 	}
 
-	static int parse_int(int *out, const char **str)
+	template<typename T>
+	static int parse_uint(T *out, const char **str)
 	{
-		int i = 0;
+		static_assert(std::numeric_limits<T>::max() <= (std::numeric_limits<int>::max() - 9) / 10);
 		*out = 0;
 		if(!str_isnum(**str))
 			return -1;
+		// A leading zero means octal to inet_aton and friends, reject it rather than
+		// read the same string as a different address than the system does
+		if(**str == '0' && str_isnum(*(*str + 1)))
+			return -1;
 
-		i = **str - '0';
-		(*str)++;
-
-		while(true)
+		int i = 0;
+		while(str_isnum(**str))
 		{
-			if(!str_isnum(**str))
-			{
-				*out = i;
-				return 0;
-			}
-
 			i = (i * 10) + (**str - '0');
+			if(i > std::numeric_limits<T>::max())
+				return -1;
 			(*str)++;
 		}
 
+		*out = i;
 		return 0;
 	}
 
@@ -328,37 +342,52 @@ namespace ddnet_base
 		return 0;
 	}
 
-	static int parse_uint8(unsigned char *out, const char **str)
+	// Applies the network types of a URL scheme to an address. The websocket types are
+	// narrowed down to the address family of the address, unless it is not known yet.
+	static void net_addr_apply_url_types(NETADDR *addr, int url_types)
 	{
-		int i;
-		if(parse_int(&i, str) != 0)
-			return -1;
-		if(i < 0 || i > 0xff)
-			return -1;
-		*out = i;
-		return 0;
-	}
-
-	static int parse_uint16(unsigned short *out, const char **str)
-	{
-		int i;
-		if(parse_int(&i, str) != 0)
-			return -1;
-		if(i < 0 || i > 0xffff)
-			return -1;
-		*out = i;
-		return 0;
+		if(url_types & (NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6))
+		{
+			if(addr->type & NETTYPE_IPV4)
+			{
+				addr->type = (addr->type & ~NETTYPE_IPV4) | NETTYPE_WEBSOCKET_IPV4;
+			}
+			else if(addr->type & NETTYPE_IPV6)
+			{
+				addr->type = (addr->type & ~NETTYPE_IPV6) | NETTYPE_WEBSOCKET_IPV6;
+			}
+			else
+			{
+				addr->type |= NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6;
+			}
+		}
+		addr->type |= url_types & (NETTYPE_TW7 | NETTYPE_WEBSOCKET_TLS);
 	}
 
 	int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t host_buf_size)
 	{
-		bool sixup = false;
-		mem_zero(addr, sizeof(*addr));
-		const char *str = str_startswith(string, "tw-0.6+udp://");
-		if(!str && (str = str_startswith(string, "tw-0.7+udp://")))
+		static const struct
 		{
-			addr->type |= NETTYPE_TW7;
-			sixup = true;
+			const char *scheme;
+			int types;
+		} SCHEMES[] = {
+			{"tw-0.6+udp://", 0},
+			{"tw-0.7+udp://", NETTYPE_TW7},
+			{"ddnet-20+ws://", NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6},
+			{"ddnet-20+wss://", NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6 | NETTYPE_WEBSOCKET_TLS},
+		};
+
+		mem_zero(addr, sizeof(*addr));
+		const char *str = nullptr;
+		int url_types = 0;
+		for(const auto &scheme : SCHEMES)
+		{
+			str = str_startswith(string, scheme.scheme);
+			if(str)
+			{
+				url_types = scheme.types;
+				break;
+			}
 		}
 		if(!str)
 			return 1;
@@ -389,28 +418,81 @@ namespace ddnet_base
 		if(host_buf)
 			str_copy(host_buf, host, host_buf_size);
 
-		int failure = net_addr_from_str(addr, host);
-		if(failure)
-			return failure;
-
-		if(sixup)
-			addr->type |= NETTYPE_TW7;
+		const int failure = net_addr_from_str(addr, host);
+		// The types of the scheme are also reported when the host is not an IP address,
+		// so that they can be applied to the address after resolving the hostname.
+		net_addr_apply_url_types(addr, url_types);
 
 		return failure;
 	}
 
+	bool net_addr_from_url_lookup(NETADDR *addr, const char *string, int types)
+	{
+		char host[128];
+		const int url_failure = net_addr_from_url(addr, string, host, sizeof(host));
+		if(url_failure == 0)
+			return true;
+
+		int url_types = 0;
+		if(url_failure > 0)
+		{
+			// A string with an unsupported scheme is not a hostname either,
+			// e.g. "ws://127.0.0.1:8303" would otherwise resolve the host "ws".
+			if(str_find(string, "://") != nullptr)
+				return false;
+			// Not a URL, so the entire string is the host.
+			str_copy(host, string);
+		}
+		else
+		{
+			url_types = addr->type;
+		}
+
+		if(net_host_lookup(host, addr, types) != 0)
+			return false;
+
+		net_addr_apply_url_types(addr, url_types);
+		return true;
+	}
+
+	void net_addr_url_str(const NETADDR *addr, char *string, int max_length, bool add_port)
+	{
+		const char *scheme = "";
+		if(addr->type & NETTYPE_TW7)
+		{
+			scheme = "tw-0.7+udp://";
+		}
+		else if(addr->type & NETTYPE_WEBSOCKET_TLS)
+		{
+			scheme = "ddnet-20+wss://";
+		}
+		else if(addr->type & (NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6))
+		{
+			scheme = "ddnet-20+ws://";
+		}
+
+		char addr_str[NETADDR_MAXSTRSIZE];
+		net_addr_str(addr, addr_str, sizeof(addr_str), add_port);
+		str_format(string, max_length, "%s%s", scheme, addr_str);
+	}
+
 	bool net_addr_is_local(const NETADDR *addr)
 	{
-		char addr_str[NETADDR_MAXSTRSIZE];
-		net_addr_str(addr, addr_str, sizeof(addr_str), true);
+		if((addr->type & (NETTYPE_IPV4 | NETTYPE_WEBSOCKET_IPV4)) != 0)
+		{
+			return addr->ip[0] == 127 ||
+			       addr->ip[0] == 10 ||
+			       (addr->ip[0] == 192 && addr->ip[1] == 168) ||
+			       (addr->ip[0] == 172 && (addr->ip[1] >= 16 && addr->ip[1] <= 31));
+		}
+		if((addr->type & (NETTYPE_IPV6 | NETTYPE_WEBSOCKET_IPV6)) != 0)
+		{
+			return (addr->ip[0] == 0xfe && (addr->ip[1] >= 0x80 && addr->ip[1] <= 0xbf)) ||
+			       (addr->ip[0] >= 0xfc && addr->ip[0] <= 0xfd) ||
+			       mem_comp(addr->ip, LOOPBACKADDR_IPV6, sizeof(LOOPBACKADDR_IPV6)) == 0;
+		}
 
-		if(addr->ip[0] == 127 || addr->ip[0] == 10 || (addr->ip[0] == 192 && addr->ip[1] == 168) || (addr->ip[0] == 172 && (addr->ip[1] >= 16 && addr->ip[1] <= 31)))
-			return true;
-
-		if(str_startswith(addr_str, "[fe80:") || str_startswith(addr_str, "[::1"))
-			return true;
-
-		return false;
+		dbg_assert_failed("unknown NETADDR type %d", addr->type);
 	}
 
 	int net_addr_from_str(NETADDR *addr, const char *string)
@@ -451,7 +533,7 @@ namespace ddnet_base
 				if(*str == ':')
 				{
 					str++;
-					if(parse_uint16(&addr->port, &str))
+					if(parse_uint(&addr->port, &str))
 						return -1;
 				}
 				else
@@ -467,24 +549,24 @@ namespace ddnet_base
 		else
 		{
 			/* ipv4 */
-			if(parse_uint8(&addr->ip[0], &str))
+			if(parse_uint(&addr->ip[0], &str))
 				return -1;
 			if(parse_char('.', &str))
 				return -1;
-			if(parse_uint8(&addr->ip[1], &str))
+			if(parse_uint(&addr->ip[1], &str))
 				return -1;
 			if(parse_char('.', &str))
 				return -1;
-			if(parse_uint8(&addr->ip[2], &str))
+			if(parse_uint(&addr->ip[2], &str))
 				return -1;
 			if(parse_char('.', &str))
 				return -1;
-			if(parse_uint8(&addr->ip[3], &str))
+			if(parse_uint(&addr->ip[3], &str))
 				return -1;
 			if(*str == ':')
 			{
 				str++;
-				if(parse_uint16(&addr->port, &str))
+				if(parse_uint(&addr->port, &str))
 					return -1;
 			}
 			if(*str != '\0')
@@ -536,20 +618,23 @@ namespace ddnet_base
 		{
 			if(types == NETTYPE_IPV4)
 			{
-				dbg_assert(net_addr_from_str(addr, "127.0.0.1") == 0, "unreachable");
+				addr->type = NETTYPE_IPV4;
+				mem_copy(addr->ip, LOOPBACKADDR_IPV4, sizeof(LOOPBACKADDR_IPV4));
 				addr->port = port;
 				return 0;
 			}
 			else if(types == NETTYPE_IPV6)
 			{
-				dbg_assert(net_addr_from_str(addr, "[::1]") == 0, "unreachable");
+				addr->type = NETTYPE_IPV6;
+				mem_copy(addr->ip, LOOPBACKADDR_IPV6, sizeof(LOOPBACKADDR_IPV6));
 				addr->port = port;
 				return 0;
 			}
 			else
 			{
 				// TODO: return both IPv4 and IPv6 address
-				dbg_assert(net_addr_from_str(addr, "127.0.0.1") == 0, "unreachable");
+				addr->type = NETTYPE_IPV4;
+				mem_copy(addr->ip, LOOPBACKADDR_IPV4, sizeof(LOOPBACKADDR_IPV4));
 				addr->port = port;
 				return 0;
 			}
@@ -557,8 +642,10 @@ namespace ddnet_base
 		return -1;
 	}
 
-	static int net_host_lookup_impl(const char *hostname, NETADDR *addr, int types)
+	int net_host_lookup(const char *hostname, NETADDR *addr, int types)
 	{
+		types &= ~(NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6);
+
 		char host[256];
 		int port = 0;
 		if(priv_net_extract(hostname, host, sizeof(host), &port))
@@ -580,13 +667,13 @@ namespace ddnet_base
 		int e = getaddrinfo(host, nullptr, &hints, &result);
 		if(!result)
 		{
-			return net_host_lookup_fallback(hostname, addr, types, port);
+			return net_host_lookup_fallback(host, addr, types, port);
 		}
 
 		if(e != 0)
 		{
 			freeaddrinfo(result);
-			return net_host_lookup_fallback(hostname, addr, types, port);
+			return net_host_lookup_fallback(host, addr, types, port);
 		}
 
 		sockaddr_to_netaddr(result->ai_addr, result->ai_addrlen, addr);
@@ -595,34 +682,53 @@ namespace ddnet_base
 		return 0;
 	}
 
-	int net_host_lookup(const char *hostname, NETADDR *addr, int types)
+#if defined(CONF_PLATFORM_EMSCRIPTEN)
+	static bool websocket_secure_default = false;
+	static bool websocket_secure = false;
+
+	void net_websocket_set_secure(bool secure)
 	{
-		const char *ws_hostname = str_startswith(hostname, "ws://");
-		if(ws_hostname)
+		if(secure == websocket_secure)
 		{
-			if((types & (NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6)) == 0)
-			{
-				return -1;
-			}
-			int result = net_host_lookup_impl(ws_hostname, addr, types & ~(NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6));
-			if(result == 0)
-			{
-				if(addr->type == NETTYPE_IPV4)
-				{
-					addr->type = NETTYPE_WEBSOCKET_IPV4;
-				}
-				else if(addr->type == NETTYPE_IPV6)
-				{
-					addr->type = NETTYPE_WEBSOCKET_IPV6;
-				}
-			}
-			return result;
+			return;
 		}
-		return net_host_lookup_impl(hostname, addr, types & ~(NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6));
+		websocket_secure = secure;
+		MAIN_THREAD_EM_ASM({
+		var url = $0 ? "wss://" : "ws://";
+		(Module["websocket"] = Module["websocket"] || {})["url"] = url;
+		if(typeof SOCKFS == "undefined" || !SOCKFS.websocketArgs)
+		{
+			return;
+		}
+		SOCKFS.websocketArgs["url"] = url;
+		// The URL is only used while establishing a connection. Existing connections
+		// were established with the previous scheme and would be reused for subsequent
+		// connections to the same address, so they must be closed.
+		for(var fd = 0; fd < FS.streams.length; fd++)
+		{
+			var sock = SOCKFS.getSocket(fd);
+			if(sock)
+			{
+				sock.sock_ops.close(sock);
+			}
+		} }, secure);
 	}
+
+	bool net_websocket_secure_default()
+	{
+		return websocket_secure_default;
+	}
+#endif
 
 	void net_init()
 	{
+#if defined(CONF_PLATFORM_EMSCRIPTEN)
+		websocket_secure_default = MAIN_THREAD_EM_ASM_INT({
+			var url = (Module["websocket"] && Module["websocket"]["url"]) || "";
+			return url.startsWith("wss") ? 1 : 0;
+		}) != 0;
+		websocket_secure = websocket_secure_default;
+#endif
 #if defined(CONF_FAMILY_WINDOWS)
 		WSADATA wsa_data;
 		dbg_assert(WSAStartup(MAKEWORD(1, 1), &wsa_data) == 0, "WSAStartup failure");
@@ -674,12 +780,12 @@ namespace ddnet_base
 			if(sockets[i] >= 0)
 			{
 #if defined(CONF_FAMILY_WINDOWS)
-				if(ioctlsocket(sockets[i], FIONBIO, (unsigned long *)&mode) != NO_ERROR)
+				if(ioctlsocket(sockets[i], FIONBIO, &mode) != NO_ERROR)
 				{
 					log_error("net", "Setting %s mode for %s socket failed (%s)", socket_str[i], mode_str, net_error_message().c_str());
 				}
 #else
-				if(ioctl(sockets[i], FIONBIO, (unsigned long *)&mode) == -1)
+				if(ioctl(sockets[i], FIONBIO, &mode) == -1)
 				{
 					log_error("net", "Setting %s mode for %s socket failed (%s)", socket_str[i], mode_str, net_error_message().c_str());
 				}
@@ -706,6 +812,15 @@ namespace ddnet_base
 		return net_errno() == WSAEWOULDBLOCK;
 #else
 		return net_errno() == EWOULDBLOCK;
+#endif
+	}
+
+	static bool net_address_in_use()
+	{
+#if defined(CONF_FAMILY_WINDOWS)
+		return net_errno() == WSAEADDRINUSE;
+#else
+		return net_errno() == EADDRINUSE;
 #endif
 	}
 
@@ -816,7 +931,9 @@ namespace ddnet_base
 		free(sock);
 	}
 
-	static int priv_net_create_socket(int domain, int type, const NETADDR *bindaddr)
+	// `address_in_use` is only ever set to `true`, so the same variable can be
+	// passed for all sockets of one `NETSOCKET`.
+	static int priv_net_create_socket(int domain, int type, const NETADDR *bindaddr, bool *address_in_use)
 	{
 		int sock = socket(domain, type, 0);
 		if(sock < 0)
@@ -827,7 +944,7 @@ namespace ddnet_base
 
 #if defined(CONF_FAMILY_UNIX)
 		// On TCP sockets set SO_REUSEADDR to fix port rebind on restart
-		if(domain == AF_INET && type == SOCK_STREAM)
+		if(type == SOCK_STREAM)
 		{
 			int reuse_addr = 1;
 			if(setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse_addr, sizeof(reuse_addr)) != 0)
@@ -878,6 +995,10 @@ namespace ddnet_base
 
 		if(bind(sock, (sockaddr *)&addr, addr_len) != 0)
 		{
+			if(net_address_in_use())
+			{
+				*address_in_use = true;
+			}
 			log_error("net", "Failed to bind socket with domain %d and type %d (%s)", domain, type, net_error_message().c_str());
 			priv_net_close_socket(sock);
 			return -1;
@@ -890,12 +1011,13 @@ namespace ddnet_base
 	{
 		NETSOCKET sock = (NETSOCKET_INTERNAL *)malloc(sizeof(*sock));
 		*sock = invalid_socket;
+		bool address_in_use = false;
 
 		if(bindaddr.type & NETTYPE_IPV4)
 		{
 			NETADDR bindaddr_ipv4 = bindaddr;
 			bindaddr_ipv4.type = NETTYPE_IPV4;
-			const int socket = priv_net_create_socket(AF_INET, SOCK_DGRAM, &bindaddr_ipv4);
+			const int socket = priv_net_create_socket(AF_INET, SOCK_DGRAM, &bindaddr_ipv4, &address_in_use);
 			if(socket >= 0)
 			{
 				sock->type |= NETTYPE_IPV4;
@@ -912,7 +1034,7 @@ namespace ddnet_base
 
 				// Set DSCP/TOS
 				{
-					int iptos = 0x10; // IPTOS_LOWDELAY
+					int iptos = 0xB8; // IPTOS_DSCP_EF, expedited forwarding
 					if(setsockopt(socket, IPPROTO_IP, IP_TOS, (const char *)&iptos, sizeof(iptos)) != 0)
 					{
 						log_error("net", "Setting IP_TOS on IPv4 failed (%s)", net_error_message().c_str());
@@ -939,7 +1061,7 @@ namespace ddnet_base
 		{
 			NETADDR bindaddr_ipv6 = bindaddr;
 			bindaddr_ipv6.type = NETTYPE_IPV6;
-			const int socket = priv_net_create_socket(AF_INET6, SOCK_DGRAM, &bindaddr_ipv6);
+			const int socket = priv_net_create_socket(AF_INET6, SOCK_DGRAM, &bindaddr_ipv6, &address_in_use);
 			if(socket >= 0)
 			{
 				sock->type |= NETTYPE_IPV6;
@@ -958,10 +1080,10 @@ namespace ddnet_base
 				// TODO: setting IP_TOS on ipv6 with setsockopt is not supported on Windows, see https://github.com/ddnet/ddnet/issues/7605
 #if !defined(CONF_FAMILY_WINDOWS)
 				{
-					int iptos = 0x10; // IPTOS_LOWDELAY
-					if(setsockopt(socket, IPPROTO_IP, IP_TOS, (const char *)&iptos, sizeof(iptos)) != 0)
+					int tclass = 0xB8; // IPTOS_DSCP_EF, expedited forwarding
+					if(setsockopt(socket, IPPROTO_IPV6, IPV6_TCLASS, (const char *)&tclass, sizeof(tclass)) != 0)
 					{
-						log_error("net", "Setting IP_TOS on IPv6 failed (%s)", net_error_message().c_str());
+						log_error("net", "Setting IPV6_TCLASS failed (%s)", net_error_message().c_str());
 					}
 				}
 #endif
@@ -982,9 +1104,9 @@ namespace ddnet_base
 		}
 #endif
 
-		if(sock->type == NETTYPE_INVALID)
+		if(sock->type == NETTYPE_INVALID || address_in_use)
 		{
-			free(sock);
+			priv_net_close_all_sockets(sock);
 			sock = nullptr;
 		}
 		else
@@ -994,6 +1116,20 @@ namespace ddnet_base
 		}
 
 		return sock;
+	}
+
+	static void priv_net_udp_send_failed(NETSOCKET sock, const NETADDR *addr)
+	{
+		// iOS closes the sockets of apps while they are suspended. Sending on such
+		// a socket keeps failing with EPIPE until the socket is recreated.
+		if(sock->broken || net_errno() != EPIPE)
+		{
+			return;
+		}
+		sock->broken = true;
+		char aAddr[NETADDR_MAXSTRSIZE];
+		net_addr_str(addr, aAddr, sizeof(aAddr), true);
+		log_error("net", "Socket was closed by the operating system, sending to %s failed (%s)", aAddr, net_error_message().c_str());
 	}
 
 	int net_udp_send(NETSOCKET sock, const NETADDR *addr, const void *data, int size)
@@ -1018,6 +1154,10 @@ namespace ddnet_base
 				}
 
 				d = sendto(sock->ipv4sock, (const char *)data, size, 0, (sockaddr *)&sa, sizeof(sa));
+				if(d < 0)
+				{
+					priv_net_udp_send_failed(sock, addr);
+				}
 			}
 			else
 			{
@@ -1066,6 +1206,10 @@ namespace ddnet_base
 				}
 
 				d = sendto(sock->ipv6sock, (const char *)data, size, 0, (sockaddr *)&sa, sizeof(sa));
+				if(d < 0)
+				{
+					priv_net_udp_send_failed(sock, addr);
+				}
 			}
 			else
 			{
@@ -1113,7 +1257,7 @@ namespace ddnet_base
 			if(sock->buffer.pos >= sock->buffer.size)
 			{
 				net_buffer_reinit(&sock->buffer);
-				sock->buffer.size = recvmmsg(sock->ipv4sock, sock->buffer.msgs, VLEN, 0, NULL);
+				sock->buffer.size = recvmmsg(sock->ipv4sock, sock->buffer.msgs, VLEN, 0, nullptr);
 				sock->buffer.pos = 0;
 			}
 		}
@@ -1123,47 +1267,57 @@ namespace ddnet_base
 			if(sock->buffer.pos >= sock->buffer.size)
 			{
 				net_buffer_reinit(&sock->buffer);
-				sock->buffer.size = recvmmsg(sock->ipv6sock, sock->buffer.msgs, VLEN, 0, NULL);
+				sock->buffer.size = recvmmsg(sock->ipv6sock, sock->buffer.msgs, VLEN, 0, nullptr);
 				sock->buffer.pos = 0;
 			}
 		}
 
-		if(sock->buffer.pos < sock->buffer.size)
+		while(sock->buffer.pos < sock->buffer.size)
 		{
 			sockaddr_to_netaddr((sockaddr *)&(sock->buffer.sockaddrs[sock->buffer.pos]), sizeof(sock->buffer.sockaddrs[sock->buffer.pos]), addr);
 			bytes = sock->buffer.msgs[sock->buffer.pos].msg_len;
 			*data = (unsigned char *)sock->buffer.bufs[sock->buffer.pos];
 			sock->buffer.pos++;
+			if(bytes == 0)
+			{
+				continue;
+			}
 			update_stats(bytes);
 			return bytes;
 		}
 #else
 		if(sock->ipv4sock >= 0)
 		{
-			sockaddr_storage recv_addr;
-			socklen_t fromlen = sizeof(recv_addr);
-			bytes = recvfrom(sock->ipv4sock, sock->buffer.buf, sizeof(sock->buffer.buf), 0, (sockaddr *)&recv_addr, &fromlen);
-			*data = (unsigned char *)sock->buffer.buf;
-			if(bytes > 0)
+			do
 			{
-				sockaddr_to_netaddr((sockaddr *)&recv_addr, fromlen, addr);
-				update_stats(bytes);
-				return bytes;
-			}
+				sockaddr_storage recv_addr;
+				socklen_t fromlen = sizeof(recv_addr);
+				bytes = recvfrom(sock->ipv4sock, sock->buffer.buf, sizeof(sock->buffer.buf), 0, (sockaddr *)&recv_addr, &fromlen);
+				*data = (unsigned char *)sock->buffer.buf;
+				if(bytes > 0)
+				{
+					sockaddr_to_netaddr((sockaddr *)&recv_addr, fromlen, addr);
+					update_stats(bytes);
+					return bytes;
+				}
+			} while(bytes == 0);
 		}
 
 		if(sock->ipv6sock >= 0)
 		{
-			sockaddr_storage recv_addr;
-			socklen_t fromlen = sizeof(recv_addr);
-			bytes = recvfrom(sock->ipv6sock, sock->buffer.buf, sizeof(sock->buffer.buf), 0, (sockaddr *)&recv_addr, &fromlen);
-			*data = (unsigned char *)sock->buffer.buf;
-			if(bytes > 0)
+			do
 			{
-				sockaddr_to_netaddr((sockaddr *)&recv_addr, fromlen, addr);
-				update_stats(bytes);
-				return bytes;
-			}
+				sockaddr_storage recv_addr;
+				socklen_t fromlen = sizeof(recv_addr);
+				bytes = recvfrom(sock->ipv6sock, sock->buffer.buf, sizeof(sock->buffer.buf), 0, (sockaddr *)&recv_addr, &fromlen);
+				*data = (unsigned char *)sock->buffer.buf;
+				if(bytes > 0)
+				{
+					sockaddr_to_netaddr((sockaddr *)&recv_addr, fromlen, addr);
+					update_stats(bytes);
+					return bytes;
+				}
+			} while(bytes == 0);
 		}
 #endif
 
@@ -1200,6 +1354,11 @@ namespace ddnet_base
 		return bytes < 0 ? -1 : 0;
 	}
 
+	bool net_udp_is_broken(NETSOCKET sock)
+	{
+		return sock->broken;
+	}
+
 	void net_udp_close(NETSOCKET sock)
 	{
 		priv_net_close_all_sockets(sock);
@@ -1209,12 +1368,13 @@ namespace ddnet_base
 	{
 		NETSOCKET sock = (NETSOCKET_INTERNAL *)malloc(sizeof(*sock));
 		*sock = invalid_socket;
+		bool address_in_use = false;
 
 		if(bindaddr.type & NETTYPE_IPV4)
 		{
 			NETADDR bindaddr_ipv4 = bindaddr;
 			bindaddr_ipv4.type = NETTYPE_IPV4;
-			const int socket4 = priv_net_create_socket(AF_INET, SOCK_STREAM, &bindaddr_ipv4);
+			const int socket4 = priv_net_create_socket(AF_INET, SOCK_STREAM, &bindaddr_ipv4, &address_in_use);
 			if(socket4 >= 0)
 			{
 				sock->type |= NETTYPE_IPV4;
@@ -1226,7 +1386,7 @@ namespace ddnet_base
 		{
 			NETADDR bindaddr_ipv6 = bindaddr;
 			bindaddr_ipv6.type = NETTYPE_IPV6;
-			const int socket6 = priv_net_create_socket(AF_INET6, SOCK_STREAM, &bindaddr_ipv6);
+			const int socket6 = priv_net_create_socket(AF_INET6, SOCK_STREAM, &bindaddr_ipv6, &address_in_use);
 			if(socket6 >= 0)
 			{
 				sock->type |= NETTYPE_IPV6;
@@ -1234,9 +1394,9 @@ namespace ddnet_base
 			}
 		}
 
-		if(sock->type == NETTYPE_INVALID)
+		if(sock->type == NETTYPE_INVALID || address_in_use)
 		{
-			free(sock);
+			priv_net_close_all_sockets(sock);
 			sock = nullptr;
 		}
 

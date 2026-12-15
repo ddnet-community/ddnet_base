@@ -1,4 +1,6 @@
 #include "tolower_data.h"
+
+#include <base/str.h>
 namespace ddnet_base
 {
 

@@ -93,7 +93,8 @@ namespace ddnet_base
 
 	/**
 	 * Turns url string into a network address struct.
-	 * The url format is tw-0.6+udp://{ipaddr}[:{port}]
+	 * The url format is {scheme}://{ipaddr}[:{port}]
+	 * scheme: one of tw-0.6+udp, tw-0.7+udp, ddnet-20+ws and ddnet-20+wss
 	 * ipaddr: can be ipv4 or ipv6
 	 * port: is a optional internet protocol port
 	 *
@@ -102,6 +103,8 @@ namespace ddnet_base
 	 * Examples:
 	 *   tw-0.6+udp://127.0.0.1
 	 *   tw-0.6+udp://127.0.0.1:8303
+	 *   ddnet-20+ws://127.0.0.1:8303
+	 *   ddnet-20+wss://127.0.0.1:8303
 	 *
 	 * @ingroup Network-Address
 	 *
@@ -115,8 +118,51 @@ namespace ddnet_base
 	 * @return `0` on success.
 	 * @return `> 0` if the input wasn't a valid DDNet URL,
 	 * @return `< 0` if the input is a valid DDNet URL but the host part was not a valid IPv4/IPv6 address
+	 *
+	 * @remark The network types of the scheme are set in `addr->type`, e.g. `NETTYPE_WEBSOCKET_IPV4`
+	 * for `ddnet-20+ws://` with an IPv4 address. They are also set when the host part is not an IPv4/IPv6
+	 * address, in which case both `NETTYPE_WEBSOCKET_IPV4` and `NETTYPE_WEBSOCKET_IPV6` are set for
+	 * websocket schemes, as the address family is only known after resolving the hostname.
+	 * Use `net_addr_from_url_lookup` to resolve hostnames.
 	 */
 	int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t host_buf_size);
+
+	/**
+	 * Turns a URL or a plain address string into a network address struct, resolving hostnames.
+	 *
+	 * @ingroup Network-Address
+	 *
+	 * @param addr Address to fill in.
+	 * @param string URL (see `net_addr_from_url`) or plain address to parse, either of which may
+	 *               contain a hostname instead of an IP address.
+	 * @param types The types of IP that should be returned, see `net_host_lookup`.
+	 *
+	 * @return `true` on success.
+	 *
+	 * @remark The network types of the URL scheme are applied to the resolved address, so the
+	 * result can be used with `net_udp_send` etc. without further conversion.
+	 *
+	 * @remark Strings with an unsupported URL scheme are rejected instead of being resolved
+	 * as hostnames.
+	 */
+	bool net_addr_from_url_lookup(NETADDR *addr, const char *string, int types);
+
+	/**
+	 * Turns a network address into a representative string with the URL scheme of its type.
+	 *
+	 * Addresses without a specific scheme, i.e. 0.6 addresses using UDP, are formatted like
+	 * `net_addr_str` does, for backward compatibility.
+	 *
+	 * @ingroup Network-Address
+	 *
+	 * @param addr Address to turn into a string.
+	 * @param string Buffer to fill with the string, should be at least `NETADDR_URL_MAXSTRSIZE` bytes.
+	 * @param max_length Maximum size of the string.
+	 * @param add_port Whether to add the port to the string.
+	 *
+	 * @remark The string will always be null-terminated.
+	 */
+	void net_addr_url_str(const NETADDR *addr, char *string, int max_length, bool add_port);
 
 	/**
 	 * Checks if an address is local.
@@ -151,8 +197,36 @@ namespace ddnet_base
 	 * @param types The type of IP that should be returned.
 	 *
 	 * @return `0` on success.
+	 *
+	 * @remark The websocket types are ignored, as websockets are determined by the URL scheme
+	 * and not by the hostname. Use `net_addr_from_url_lookup` to resolve websocket URLs.
 	 */
 	int net_host_lookup(const char *hostname, NETADDR *addr, int types);
+
+#if defined(CONF_PLATFORM_EMSCRIPTEN)
+	/**
+	 * Selects whether websockets are opened as `wss` or `ws`.
+	 *
+	 * @ingroup Network-General
+	 *
+	 * @param secure Whether to use `wss`.
+	 *
+	 * @remark Emscripten tunnels all traffic through websockets, whose scheme is a
+	 * single global setting instead of a per-socket one, so this affects all
+	 * connections that are established afterwards.
+	 */
+	void net_websocket_set_secure(bool secure);
+
+	/**
+	 * Returns the default websocket scheme, which is determined by the protocol of the
+	 * page, see `other/emscripten/index.html`.
+	 *
+	 * @ingroup Network-General
+	 *
+	 * @return Whether `wss` is the default.
+	 */
+	bool net_websocket_secure_default();
+#endif
 
 	/**
 	 * Initializes network functionality.
@@ -254,6 +328,11 @@ namespace ddnet_base
 	/**
 	 * Creates a UDP socket and binds it to a port.
 	 *
+	 * In case a port is already in use on any of the protocol families, the whole
+	 * bind operation fails. Otherwise, if binding at least one protocol family
+	 * succeeds, the operation is treated as a success: the host may not support all
+	 * protocol families.
+	 *
 	 * @ingroup Network-UDP
 	 *
 	 * @param bindaddr Address to bind the socket to.
@@ -290,6 +369,20 @@ namespace ddnet_base
 	int net_udp_recv(NETSOCKET sock, NETADDR *addr, unsigned char **data);
 
 	/**
+	 * Checks whether an UDP socket was closed by the operating system.
+	 *
+	 * @ingroup Network-UDP
+	 *
+	 * @param sock Socket to check.
+	 *
+	 * @return `true` if the socket cannot be used anymore and has to be recreated.
+	 *
+	 * @remark iOS closes the sockets of apps while they are suspended. Sending on
+	 * such a socket keeps failing with `EPIPE` until it is recreated.
+	 */
+	bool net_udp_is_broken(NETSOCKET sock);
+
+	/**
 	 * Closes an UDP socket.
 	 *
 	 * @ingroup Network-UDP
@@ -306,6 +399,11 @@ namespace ddnet_base
 
 	/**
 	 * Creates a TCP socket.
+	 *
+	 * In case a port is already in use on any of the protocol families, the whole
+	 * bind operation fails. Otherwise, if binding at least one protocol family
+	 * succeeds, the operation is treated as a success: the host may not support all
+	 * protocol families.
 	 *
 	 * @ingroup Network-TCP
 	 *

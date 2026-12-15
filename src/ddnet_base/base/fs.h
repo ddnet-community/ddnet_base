@@ -31,7 +31,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_makedir(const char *path);
+	[[nodiscard]] int fs_makedir(const char *path);
 
 	/**
 	 * Recursively creates parent directories for a file or directory.
@@ -44,7 +44,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_makedir_rec_for(const char *path);
+	[[nodiscard]] int fs_makedir_rec_for(const char *path);
 
 	/**
 	 * Removes a directory.
@@ -59,7 +59,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_removedir(const char *path);
+	[[nodiscard]] int fs_removedir(const char *path);
 
 	/**
 	 * Lists the files and folders in a directory.
@@ -100,7 +100,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_chdir(const char *path);
+	[[nodiscard]] int fs_chdir(const char *path);
 
 	/**
 	 * Gets the current working directory.
@@ -114,7 +114,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	char *fs_getcwd(char *buffer, int buffer_size);
+	[[nodiscard]] char *fs_getcwd(char *buffer, int buffer_size);
 
 	/**
 	 * Fetches per user configuration directory.
@@ -133,7 +133,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_storage_path(const char *appname, char *path, int max);
+	[[nodiscard]] int fs_storage_path(const char *appname, char *path, int max);
 
 	/**
 	 * Gets the absolute path to the executable.
@@ -149,7 +149,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_executable_path(char *buffer, int buffer_size);
+	[[nodiscard]] int fs_executable_path(char *buffer, int buffer_size);
 
 	/**
 	 * Checks if a file exists.
@@ -163,7 +163,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_is_file(const char *path);
+	[[nodiscard]] int fs_is_file(const char *path);
 
 	/**
 	 * Checks if a folder exists.
@@ -177,7 +177,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_is_dir(const char *path);
+	[[nodiscard]] int fs_is_dir(const char *path);
 
 	/**
 	 * Checks whether a given path is relative or absolute.
@@ -190,7 +190,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_is_relative_path(const char *path);
+	[[nodiscard]] int fs_is_relative_path(const char *path);
 
 	/**
 	 * Gets the name of a file or folder specified by a path,
@@ -206,7 +206,7 @@ namespace ddnet_base
 	 * @remark No distinction between files and folders is being made.
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	const char *fs_filename(const char *path);
+	[[nodiscard]] const char *fs_filename(const char *path);
 
 	/**
 	 * Splits a filename into name (without extension) and file extension.
@@ -236,7 +236,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_parent_dir(char *path);
+	[[nodiscard]] int fs_parent_dir(char *path);
 
 	/**
 	 * Normalizes the given path: replaces backslashes with regular slashes
@@ -262,7 +262,7 @@ namespace ddnet_base
 	 * @remark The strings are treated as null-terminated strings.
 	 * @remark Returns an error if the path specifies a directory name.
 	 */
-	int fs_remove(const char *filename);
+	[[nodiscard]] int fs_remove(const char *filename);
 
 	/**
 	 * Renames the file or directory. If the paths differ the file will be moved.
@@ -276,7 +276,7 @@ namespace ddnet_base
 	 *
 	 * @remark The strings are treated as null-terminated strings.
 	 */
-	int fs_rename(const char *oldname, const char *newname);
+	[[nodiscard]] int fs_rename(const char *oldname, const char *newname);
 
 	/**
 	 * Gets the creation and the last modification date of a file or directory.
@@ -292,7 +292,7 @@ namespace ddnet_base
 	 * @remark The strings are treated as null-terminated strings.
 	 * @remark Returned time is in seconds since UNIX Epoch.
 	 */
-	int fs_file_time(const char *name, time_t *created, time_t *modified);
+	[[nodiscard]] int fs_file_time(const char *name, time_t *created, time_t *modified);
 
 } // end namespace
 #endif
