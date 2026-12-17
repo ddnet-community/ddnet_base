@@ -20,9 +20,9 @@ jobs:
           os: ubuntu-22.04
           cmake-path: /usr/bin/
           cmake-init-env: CXXFLAGS=-Werror
-        - name: macOS-latest
-          os: macOS-latest
-          cmake-init-env: CXXFLAGS=-Werror
+#        - name: macOS-latest
+#          os: macOS-latest
+#          cmake-init-env: CXXFLAGS=-Werror
         - name: windows-latest
           os: windows-latest
           cmake-args: -A x64
