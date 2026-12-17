@@ -26,6 +26,7 @@ copy_code() {
 
 	cp ../ddnet/scripts/fix_style.py scripts
 	cp ../ddnet/ruff.toml .
+	cp ../ddnet/.clang-tidy .
 
 	mkdir -p src/ddnet_base
 	cp -r ../ddnet/src/base src/ddnet_base
