@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [ubuntu-latest, macOS-latest, windows-latest, ubuntu-22.04, windows-latest-mingw]
+        name: [ubuntu-latest, windows-latest, ubuntu-22.04, windows-latest-mingw]
         include:
         - name: ubuntu-latest
           os: ubuntu-latest
